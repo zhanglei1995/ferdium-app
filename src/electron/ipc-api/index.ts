@@ -5,6 +5,7 @@ import appIndicator from './appIndicator';
 import autoUpdate from './autoUpdate';
 import dnd from './dnd';
 import download from './download';
+import dujiaoshouPoc from './dujiaoshouPoc';
 import focusState from './focusState';
 import languageDetect from './languageDetect';
 import localServer from './localServer';
@@ -27,4 +28,5 @@ export default (params: {
   languageDetect();
   dnd();
   focusState(params);
+  dujiaoshouPoc();
 };

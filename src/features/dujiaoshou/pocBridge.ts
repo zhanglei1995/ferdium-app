@@ -1,3 +1,4 @@
+import { ipcRenderer } from 'electron';
 import type Service from '../../models/Service';
 
 const debug = require('../../preload-safe-debug')('Ferdium:DujiaoshouPoc');
@@ -28,18 +29,19 @@ class DujiaoshouPocBridge {
     }
 
     this.attachedServiceKeys.add(serviceKey);
-    debug('Attach service webview', {
+    this.log('Attach service webview', {
       serviceId: service.id,
       platform,
       partition: service.partition,
+      recipeId: service.recipe.id,
     });
 
     const runProbe = async () => {
       try {
         const result = await this.probeService(service, platform);
-        debug('Probe service result', result);
+        this.log('Probe service result', result);
       } catch (error) {
-        debug('Probe service failed', {
+        this.log('Probe service failed', {
           serviceId: service.id,
           platform,
           error,
@@ -97,6 +99,14 @@ class DujiaoshouPocBridge {
       href,
       loginState,
     };
+  }
+
+  private log(message: string, data?: unknown): void {
+    debug(message, data);
+    ipcRenderer.send('dujiaoshou-poc-log', {
+      message,
+      data,
+    });
   }
 
   private resolvePlatform(service: Service): SupportedPlatform | null {
