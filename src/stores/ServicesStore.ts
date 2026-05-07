@@ -10,6 +10,7 @@ import type { Actions } from '../actions/lib/actions';
 import type { ApiInterface } from '../api';
 import { DEFAULT_SERVICE_SETTINGS, KEEP_WS_LOADED_USID } from '../config';
 import { ferdiumVersion } from '../environment-remote';
+import { dujiaoshouPocBridge } from '../features/dujiaoshou/pocBridge';
 import { workspaceStore } from '../features/workspaces';
 import {
   getDevRecipeDirectory,
@@ -742,6 +743,7 @@ export default class ServicesStore extends TypedStore {
         service.initializeWebViewListener();
       }
       service.isAttached = true;
+      dujiaoshouPocBridge.attachService(service);
     }
   }
 
