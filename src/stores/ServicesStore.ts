@@ -748,6 +748,7 @@ export default class ServicesStore extends TypedStore {
   }
 
   @action _detachService({ service }) {
+    dujiaoshouPocBridge.detachService(service);
     // eslint-disable-next-line no-param-reassign
     service.webview = null;
     // eslint-disable-next-line no-param-reassign
