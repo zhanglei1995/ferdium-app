@@ -7,6 +7,10 @@ import {
 } from 'fs-extra';
 import { userDataPath } from '../../environment-remote';
 import type { DujiaoshouAuthSession } from '../../features/dujiaoshou/authTypes';
+import type {
+  DujiaoshouSyncPreferences,
+  DujiaoshouSyncStatus,
+} from '../../features/dujiaoshou/syncTypes';
 
 type DujiaoshouPocLogPayload = {
   message: string;
@@ -20,8 +24,33 @@ type StoredAuthSessionFile = {
   savedAt: string;
 };
 
+const defaultSyncPreferences: DujiaoshouSyncPreferences = {
+  syncMessageBodyEnabled: false,
+  updatedAt: new Date(0).toISOString(),
+};
+
+const defaultSyncStatus: DujiaoshouSyncStatus = {
+  lastAttemptAt: null,
+  lastSuccessAt: null,
+  lastErrorAt: null,
+  lastErrorMessage: null,
+  lastSyncedConversationCount: 0,
+  lastSyncedMessageCount: 0,
+  lastSyncedMessageBodyCount: 0,
+  syncMessageBodyEnabled: false,
+  updatedAt: new Date(0).toISOString(),
+};
+
 function resolveAuthSessionPath(): string {
   return userDataPath('config', 'dujiaoshou-auth-session.json');
+}
+
+function resolveSyncPreferencesPath(): string {
+  return userDataPath('config', 'dujiaoshou-sync-preferences.json');
+}
+
+function resolveSyncStatusPath(): string {
+  return userDataPath('config', 'dujiaoshou-sync-status.json');
 }
 
 function isEncryptionAvailable(): boolean {
@@ -118,6 +147,95 @@ function writeStoredAuthSession(session: DujiaoshouAuthSession): void {
   });
 }
 
+function normalizeSyncPreferences(payload: unknown): DujiaoshouSyncPreferences {
+  if (!payload || typeof payload !== 'object') {
+    return defaultSyncPreferences;
+  }
+
+  const preferences = payload as Partial<DujiaoshouSyncPreferences>;
+  return {
+    syncMessageBodyEnabled: Boolean(preferences.syncMessageBodyEnabled),
+    updatedAt:
+      typeof preferences.updatedAt === 'string'
+        ? preferences.updatedAt
+        : defaultSyncPreferences.updatedAt,
+  };
+}
+
+function normalizeCount(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.max(0, value)
+    : 0;
+}
+
+function normalizeSyncStatus(payload: unknown): DujiaoshouSyncStatus {
+  if (!payload || typeof payload !== 'object') {
+    return defaultSyncStatus;
+  }
+
+  const status = payload as Partial<DujiaoshouSyncStatus>;
+  return {
+    lastAttemptAt:
+      typeof status.lastAttemptAt === 'string' ? status.lastAttemptAt : null,
+    lastSuccessAt:
+      typeof status.lastSuccessAt === 'string' ? status.lastSuccessAt : null,
+    lastErrorAt:
+      typeof status.lastErrorAt === 'string' ? status.lastErrorAt : null,
+    lastErrorMessage:
+      typeof status.lastErrorMessage === 'string'
+        ? status.lastErrorMessage
+        : null,
+    lastSyncedConversationCount: normalizeCount(
+      status.lastSyncedConversationCount,
+    ),
+    lastSyncedMessageCount: normalizeCount(status.lastSyncedMessageCount),
+    lastSyncedMessageBodyCount: normalizeCount(
+      status.lastSyncedMessageBodyCount,
+    ),
+    syncMessageBodyEnabled: Boolean(status.syncMessageBodyEnabled),
+    updatedAt:
+      typeof status.updatedAt === 'string'
+        ? status.updatedAt
+        : defaultSyncStatus.updatedAt,
+  };
+}
+
+function readJsonFile<T>(filePath: string, fallback: T): T {
+  if (!pathExistsSync(filePath)) {
+    return fallback;
+  }
+
+  try {
+    return readJsonSync(filePath) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function readSyncPreferences(): DujiaoshouSyncPreferences {
+  return normalizeSyncPreferences(
+    readJsonFile(resolveSyncPreferencesPath(), defaultSyncPreferences),
+  );
+}
+
+function writeSyncPreferences(preferences: DujiaoshouSyncPreferences): void {
+  outputJsonSync(resolveSyncPreferencesPath(), preferences, {
+    spaces: 2,
+  });
+}
+
+function readSyncStatus(): DujiaoshouSyncStatus {
+  return normalizeSyncStatus(
+    readJsonFile(resolveSyncStatusPath(), defaultSyncStatus),
+  );
+}
+
+function writeSyncStatus(status: DujiaoshouSyncStatus): void {
+  outputJsonSync(resolveSyncStatusPath(), status, {
+    spaces: 2,
+  });
+}
+
 export default () => {
   ipcMain.on(
     'dujiaoshou-poc-log',
@@ -152,5 +270,25 @@ export default () => {
     return {
       cleared: true,
     };
+  });
+
+  ipcMain.handle('dujiaoshou-sync-get-preferences', () => {
+    return readSyncPreferences();
+  });
+
+  ipcMain.handle('dujiaoshou-sync-set-preferences', (_event, payload) => {
+    const preferences = normalizeSyncPreferences(payload);
+    writeSyncPreferences(preferences);
+    return preferences;
+  });
+
+  ipcMain.handle('dujiaoshou-sync-get-status', () => {
+    return readSyncStatus();
+  });
+
+  ipcMain.handle('dujiaoshou-sync-set-status', (_event, payload) => {
+    const status = normalizeSyncStatus(payload);
+    writeSyncStatus(status);
+    return status;
   });
 };

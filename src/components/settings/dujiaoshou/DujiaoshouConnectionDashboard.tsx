@@ -9,6 +9,11 @@ import {
 import { defineMessages, useIntl } from 'react-intl';
 import { dujiaoshouAuthSession } from '../../../features/dujiaoshou/authSession';
 import type { DujiaoshouAuthTokenResult } from '../../../features/dujiaoshou/authTypes';
+import { dujiaoshouSyncSettings } from '../../../features/dujiaoshou/syncSettings';
+import type {
+  DujiaoshouSyncPreferences,
+  DujiaoshouSyncStatus,
+} from '../../../features/dujiaoshou/syncTypes';
 
 const messages = defineMessages({
   headline: {
@@ -18,6 +23,46 @@ const messages = defineMessages({
   connection: {
     id: 'settings.dujiaoshou.connection',
     defaultMessage: 'Connection',
+  },
+  sync: {
+    id: 'settings.dujiaoshou.sync',
+    defaultMessage: 'Sync',
+  },
+  syncMessageBody: {
+    id: 'settings.dujiaoshou.syncMessageBody',
+    defaultMessage: 'Sync message body',
+  },
+  enabled: {
+    id: 'settings.dujiaoshou.enabled',
+    defaultMessage: 'Enabled',
+  },
+  disabled: {
+    id: 'settings.dujiaoshou.disabled',
+    defaultMessage: 'Disabled',
+  },
+  lastAttempt: {
+    id: 'settings.dujiaoshou.lastAttempt',
+    defaultMessage: 'Last attempt',
+  },
+  lastSuccess: {
+    id: 'settings.dujiaoshou.lastSuccess',
+    defaultMessage: 'Last success',
+  },
+  lastError: {
+    id: 'settings.dujiaoshou.lastError',
+    defaultMessage: 'Last error',
+  },
+  syncedConversations: {
+    id: 'settings.dujiaoshou.syncedConversations',
+    defaultMessage: 'Synced conversations',
+  },
+  syncedMessages: {
+    id: 'settings.dujiaoshou.syncedMessages',
+    defaultMessage: 'Synced messages',
+  },
+  syncedMessageBodies: {
+    id: 'settings.dujiaoshou.syncedMessageBodies',
+    defaultMessage: 'Synced message bodies',
   },
   status: {
     id: 'settings.dujiaoshou.status',
@@ -119,6 +164,10 @@ const messages = defineMessages({
     id: 'settings.dujiaoshou.savedLocally',
     defaultMessage: 'Session saved locally.',
   },
+  syncPreferencesSaved: {
+    id: 'settings.dujiaoshou.syncPreferencesSaved',
+    defaultMessage: 'Sync preference saved.',
+  },
 });
 
 type ConnectionState =
@@ -128,7 +177,13 @@ type ConnectionState =
   | 'missing_profile'
   | 'error';
 
-type Operation = 'login' | 'refresh' | 'onboarding' | 'logout' | null;
+type Operation =
+  | 'login'
+  | 'refresh'
+  | 'onboarding'
+  | 'logout'
+  | 'sync_preferences'
+  | null;
 
 type ApiFailure = {
   ok: false;
@@ -174,6 +229,23 @@ const defaultConnectionDetails: ConnectionDetails = {
   profile: null,
 };
 
+const defaultSyncPreferences: DujiaoshouSyncPreferences = {
+  syncMessageBodyEnabled: false,
+  updatedAt: new Date(0).toISOString(),
+};
+
+const defaultSyncStatus: DujiaoshouSyncStatus = {
+  lastAttemptAt: null,
+  lastSuccessAt: null,
+  lastErrorAt: null,
+  lastErrorMessage: null,
+  lastSyncedConversationCount: 0,
+  lastSyncedMessageCount: 0,
+  lastSyncedMessageBodyCount: 0,
+  syncMessageBodyEnabled: false,
+  updatedAt: new Date(0).toISOString(),
+};
+
 function resolveDefaultApiBaseUrl(): string {
   return (
     process.env.DUJIAOSHOU_API_BASE_URL?.replace(/\/$/, '') ??
@@ -187,6 +259,14 @@ function formatTimestamp(value: number | null): string {
   }
 
   return new Date(value * 1000).toLocaleString();
+}
+
+function formatIsoTimestamp(value: string | null): string {
+  if (!value) {
+    return '-';
+  }
+
+  return new Date(value).toLocaleString();
 }
 
 async function readJsonResult<T>(
@@ -243,6 +323,10 @@ const DujiaoshouConnectionDashboard = () => {
   const [details, setDetails] = useState<ConnectionDetails>(
     defaultConnectionDetails,
   );
+  const [syncPreferences, setSyncPreferences] =
+    useState<DujiaoshouSyncPreferences>(defaultSyncPreferences);
+  const [syncStatus, setSyncStatus] =
+    useState<DujiaoshouSyncStatus>(defaultSyncStatus);
   const [operation, setOperation] = useState<Operation>('refresh');
   const [message, setMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -301,9 +385,19 @@ const DujiaoshouConnectionDashboard = () => {
     }
   }, [intl, normalizedApiBaseUrl]);
 
+  const loadSyncState = useCallback(async () => {
+    const [preferences, status] = await Promise.all([
+      dujiaoshouSyncSettings.getPreferences(),
+      dujiaoshouSyncSettings.getStatus(),
+    ]);
+    setSyncPreferences(preferences);
+    setSyncStatus(status);
+  }, []);
+
   useEffect(() => {
     loadStatus().catch(() => {});
-  }, [loadStatus]);
+    loadSyncState().catch(() => {});
+  }, [loadStatus, loadSyncState]);
 
   const handleLogin = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -381,6 +475,21 @@ const DujiaoshouConnectionDashboard = () => {
     });
     setMessage(null);
     setErrorMessage(null);
+    setOperation(null);
+  };
+
+  const handleSyncMessageBodyChange = async (
+    event: ChangeEvent<HTMLInputElement>,
+  ) => {
+    setOperation('sync_preferences');
+    setMessage(null);
+    setErrorMessage(null);
+    const preferences = await dujiaoshouSyncSettings.setPreferences({
+      syncMessageBodyEnabled: event.target.checked,
+    });
+    setSyncPreferences(preferences);
+    await loadSyncState();
+    setMessage(intl.formatMessage(messages.syncPreferencesSaved));
     setOperation(null);
   };
 
@@ -505,6 +614,93 @@ const DujiaoshouConnectionDashboard = () => {
                 onClick={handleSignOut}
               >
                 {intl.formatMessage(messages.signOut)}
+              </button>
+            </div>
+          </div>
+
+          <div className="account__box">
+            <h2>{intl.formatMessage(messages.sync)}</h2>
+            <label
+              className="dujiaoshou-connection__toggle"
+              htmlFor="dujiaoshou-sync-message-body"
+            >
+              <input
+                id="dujiaoshou-sync-message-body"
+                type="checkbox"
+                checked={syncPreferences.syncMessageBodyEnabled}
+                disabled={isBusy}
+                onChange={handleSyncMessageBodyChange}
+              />
+              <span>{intl.formatMessage(messages.syncMessageBody)}</span>
+            </label>
+            <div className="dujiaoshou-connection__grid">
+              <div className="dujiaoshou-connection__item">
+                <span className="dujiaoshou-connection__label">
+                  {intl.formatMessage(messages.syncMessageBody)}
+                </span>
+                <span className="dujiaoshou-connection__value">
+                  {syncPreferences.syncMessageBodyEnabled
+                    ? intl.formatMessage(messages.enabled)
+                    : intl.formatMessage(messages.disabled)}
+                </span>
+              </div>
+              <div className="dujiaoshou-connection__item">
+                <span className="dujiaoshou-connection__label">
+                  {intl.formatMessage(messages.lastAttempt)}
+                </span>
+                <span className="dujiaoshou-connection__value">
+                  {formatIsoTimestamp(syncStatus.lastAttemptAt)}
+                </span>
+              </div>
+              <div className="dujiaoshou-connection__item">
+                <span className="dujiaoshou-connection__label">
+                  {intl.formatMessage(messages.lastSuccess)}
+                </span>
+                <span className="dujiaoshou-connection__value">
+                  {formatIsoTimestamp(syncStatus.lastSuccessAt)}
+                </span>
+              </div>
+              <div className="dujiaoshou-connection__item">
+                <span className="dujiaoshou-connection__label">
+                  {intl.formatMessage(messages.lastError)}
+                </span>
+                <span className="dujiaoshou-connection__value">
+                  {syncStatus.lastErrorMessage ?? '-'}
+                </span>
+              </div>
+              <div className="dujiaoshou-connection__item">
+                <span className="dujiaoshou-connection__label">
+                  {intl.formatMessage(messages.syncedConversations)}
+                </span>
+                <span className="dujiaoshou-connection__value">
+                  {syncStatus.lastSyncedConversationCount}
+                </span>
+              </div>
+              <div className="dujiaoshou-connection__item">
+                <span className="dujiaoshou-connection__label">
+                  {intl.formatMessage(messages.syncedMessages)}
+                </span>
+                <span className="dujiaoshou-connection__value">
+                  {syncStatus.lastSyncedMessageCount}
+                </span>
+              </div>
+              <div className="dujiaoshou-connection__item">
+                <span className="dujiaoshou-connection__label">
+                  {intl.formatMessage(messages.syncedMessageBodies)}
+                </span>
+                <span className="dujiaoshou-connection__value">
+                  {syncStatus.lastSyncedMessageBodyCount}
+                </span>
+              </div>
+            </div>
+            <div className="dujiaoshou-connection__actions">
+              <button
+                type="button"
+                className="franz-form__button franz-form__button--secondary"
+                disabled={isBusy}
+                onClick={loadSyncState}
+              >
+                {intl.formatMessage(messages.refresh)}
               </button>
             </div>
           </div>

@@ -578,6 +578,18 @@
       margin-top: 10px;
     }
 
+    .dujiaoshou-connection__toggle {
+      align-items: center;
+      display: flex;
+      gap: 10px;
+      margin: 15px 0;
+
+      input {
+        height: 16px;
+        width: 16px;
+      }
+    }
+
     .dujiaoshou-connection__message--error {
       color: $theme-brand-danger;
     }

@@ -1,6 +1,7 @@
 import { ipcRenderer } from 'electron';
 import type Service from '../../models/Service';
 import { dujiaoshouAuthSession } from './authSession';
+import { dujiaoshouSyncSettings } from './syncSettings';
 
 const debug = require('../../preload-safe-debug')('Ferdium:DujiaoshouPoc');
 
@@ -84,6 +85,7 @@ type SyncConfig = {
   authSource: string | null;
   authExpiresAt: number | null;
   maxConversations: number;
+  syncMessageBodyEnabled: boolean;
 };
 
 type AuthenticatedSyncConfig = SyncConfig & {
@@ -107,6 +109,7 @@ type SyncSocialSnapshotPayload = {
     unreadCount?: number;
   };
   messages: {
+    platformMessageId?: string;
     direction: 'inbound' | 'outbound';
     contentType?: 'text' | 'image' | 'file' | 'unknown';
     normalizedContent?: string;
@@ -800,6 +803,7 @@ class DujiaoshouPocBridge {
       snapshot,
       currentConversation,
       config.maxConversations,
+      config.syncMessageBodyEnabled,
     );
     if (syncTargets.length === 0) {
       return;
@@ -839,6 +843,10 @@ class DujiaoshouPocBridge {
       const failedResults = results.filter(result => !result.ok);
 
       if (failedResults.length > 0) {
+        await dujiaoshouSyncSettings.recordFailure(
+          `${failedResults.length} conversation sync request(s) failed`,
+          config.syncMessageBodyEnabled,
+        );
         this.log('Telegram conversation sync failed', {
           serviceId: snapshot.serviceId,
           attemptedCount: syncTargets.length,
@@ -848,6 +856,15 @@ class DujiaoshouPocBridge {
         return;
       }
 
+      const syncedMessageCount = this.countSyncTargetMessages(syncTargets);
+      const syncedMessageBodyCount =
+        this.countSyncTargetMessageBodies(syncTargets);
+      await dujiaoshouSyncSettings.recordSuccess({
+        lastSyncedConversationCount: results.length,
+        lastSyncedMessageCount: syncedMessageCount,
+        lastSyncedMessageBodyCount: syncedMessageBodyCount,
+        syncMessageBodyEnabled: config.syncMessageBodyEnabled,
+      });
       this.lastSyncedConversationSnapshotSignatureByServiceKey.set(
         serviceKey,
         signature,
@@ -857,12 +874,15 @@ class DujiaoshouPocBridge {
         syncedCount: results.length,
         authSource: config.authSource,
         authExpiresAt: config.authExpiresAt,
-        messageCount: syncTargets.reduce(
-          (sum, target) => sum + target.messages.length,
-          0,
-        ),
+        messageCount: syncedMessageCount,
+        messageBodyCount: syncedMessageBodyCount,
+        syncMessageBodyEnabled: config.syncMessageBodyEnabled,
       });
     } catch (error) {
+      await dujiaoshouSyncSettings.recordFailure(
+        this.serializeStatusError(error),
+        config.syncMessageBodyEnabled,
+      );
       this.log('Telegram conversation sync failed', {
         serviceId: snapshot.serviceId,
         error: this.serializeError(error),
@@ -937,6 +957,7 @@ class DujiaoshouPocBridge {
     snapshot: ConversationListSnapshot,
     currentConversation: CurrentConversationSnapshot | null,
     maxConversations: number,
+    syncMessageBodyEnabled: boolean,
   ): TelegramConversationSyncTarget[] {
     const targets = snapshot.conversations
       .slice(0, maxConversations)
@@ -949,7 +970,10 @@ class DujiaoshouPocBridge {
       return targets;
     }
 
-    const messages = this.toSyncTelegramMessages(currentConversation.messages);
+    const messages = this.toSyncTelegramMessages(
+      currentConversation.messages,
+      syncMessageBodyEnabled,
+    );
     if (messages.length === 0) {
       return targets;
     }
@@ -984,19 +1008,31 @@ class DujiaoshouPocBridge {
 
   private toSyncTelegramMessages(
     messages: CurrentConversationMessageItem[],
+    syncMessageBodyEnabled: boolean,
   ): SyncSocialSnapshotPayload['messages'] {
     return messages
       .filter(
         message =>
           message.direction === 'inbound' || message.direction === 'outbound',
       )
-      .filter(message => Boolean(message.normalizedContent))
-      .map(message => ({
-        platformMessageId: message.platformMessageId,
-        direction: message.direction as 'inbound' | 'outbound',
-        contentType: message.contentType,
-        normalizedContent: message.normalizedContent ?? undefined,
-      }));
+      .filter(message =>
+        syncMessageBodyEnabled
+          ? Boolean(message.normalizedContent)
+          : Boolean(message.platformMessageId),
+      )
+      .map(message => {
+        const payloadMessage: SyncSocialSnapshotPayload['messages'][number] = {
+          platformMessageId: message.platformMessageId,
+          direction: message.direction as 'inbound' | 'outbound',
+          contentType: message.contentType,
+        };
+
+        if (syncMessageBodyEnabled && message.normalizedContent) {
+          payloadMessage.normalizedContent = message.normalizedContent;
+        }
+
+        return payloadMessage;
+      });
   }
 
   private log(message: string, data?: unknown): void {
@@ -1025,6 +1061,14 @@ class DujiaoshouPocBridge {
     };
   }
 
+  private serializeStatusError(error: unknown): string {
+    if (error instanceof Error) {
+      return error.message;
+    }
+
+    return String(error);
+  }
+
   private async resolveSyncConfig(): Promise<SyncConfig> {
     const { env } = process;
     const apiBaseUrl =
@@ -1032,6 +1076,7 @@ class DujiaoshouPocBridge {
       'http://127.0.0.1:8787';
     const authToken =
       await dujiaoshouAuthSession.resolveAccessToken(apiBaseUrl);
+    const syncPreferences = await dujiaoshouSyncSettings.getPreferences();
 
     return {
       enabled:
@@ -1041,6 +1086,7 @@ class DujiaoshouPocBridge {
       accessToken: authToken?.accessToken ?? null,
       authSource: authToken?.source ?? null,
       authExpiresAt: authToken?.expiresAt ?? null,
+      syncMessageBodyEnabled: syncPreferences.syncMessageBodyEnabled,
       maxConversations: Math.max(
         1,
         Number(env.DUJIAOSHOU_SYNC_MAX_CONVERSATIONS ?? '10') || 10,
@@ -1068,8 +1114,27 @@ class DujiaoshouPocBridge {
     this.log('Telegram conversation sync skipped without auth session', {
       serviceId: snapshot.serviceId,
       apiBaseUrl: config.apiBaseUrl,
-      hint: 'Set DUJIAOSHOU_AUTH_EMAIL and DUJIAOSHOU_AUTH_PASSWORD once, or keep using DUJIAOSHOU_ACCESS_TOKEN for temporary dev runs.',
+      syncMessageBodyEnabled: config.syncMessageBodyEnabled,
+      hint: 'Connect Dujiaoshou from Settings, or keep using DUJIAOSHOU_ACCESS_TOKEN for temporary dev runs.',
     });
+  }
+
+  private countSyncTargetMessages(
+    syncTargets: TelegramConversationSyncTarget[],
+  ): number {
+    return syncTargets.reduce((sum, target) => sum + target.messages.length, 0);
+  }
+
+  private countSyncTargetMessageBodies(
+    syncTargets: TelegramConversationSyncTarget[],
+  ): number {
+    return syncTargets.reduce(
+      (sum, target) =>
+        sum +
+        target.messages.filter(message => Boolean(message.normalizedContent))
+          .length,
+      0,
+    );
   }
 
   private redactConversationListSnapshot(
