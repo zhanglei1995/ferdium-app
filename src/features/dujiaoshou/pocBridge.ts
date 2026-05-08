@@ -400,8 +400,14 @@ class DujiaoshouPocBridge {
         '[data-peer-id]',
       ];
       const elements = Array.from(
-        new Set(itemSelectors.flatMap((selector) => Array.from(document.querySelectorAll(selector))))
-      ).filter(isVisible);
+        new Set(
+          itemSelectors
+            .flatMap((selector) => Array.from(document.querySelectorAll(selector)))
+            .map((element) =>
+              element.closest('.chatlist-chat, .chatlist .row, .dialogs-list .row') ?? element
+            )
+        )
+      ).filter((element) => isVisible(element) && visibleTextLines(element).length > 0);
 
       const items = await Promise.all(
         elements.slice(0, maxItems).map(async (element, index) => {
@@ -490,6 +496,28 @@ class DujiaoshouPocBridge {
           .filter(Boolean);
       };
 
+      const privateIconPattern = /[\\uE000-\\uF8FF]/g;
+      const isPrivateIconLine = (line) => {
+        return line.replace(privateIconPattern, '').trim().length === 0;
+      };
+      const cleanLine = (line) => {
+        return line.replace(privateIconPattern, '').trim();
+      };
+      const isTimeLine = (line) => {
+        return /^\\d{1,2}:\\d{2}\\s*(AM|PM)?$/i.test(cleanLine(line));
+      };
+      const isDateSeparatorLine = (line) => {
+        const cleaned = cleanLine(line);
+        return /^(today|yesterday|monday|tuesday|wednesday|thursday|friday|saturday|sunday|jan\\.?|feb\\.?|mar\\.?|apr\\.?|may|jun\\.?|jul\\.?|aug\\.?|sep\\.?|oct\\.?|nov\\.?|dec\\.?)\\s*\\d{0,2}$/i.test(cleaned) ||
+          /^(january|february|march|april|may|june|july|august|september|october|november|december)\\s+\\d{1,2}$/i.test(cleaned);
+      };
+      const cleanTimeLabel = (value) => {
+        return (value ?? '')
+          .split('\\n')
+          .map(cleanLine)
+          .find((line) => /^\\d{1,2}:\\d{2}\\s*(AM|PM)?$/i.test(line)) ?? null;
+      };
+
       const hashText = async (value) => {
         const bytes = new TextEncoder().encode(value);
         const digest = await crypto.subtle.digest('SHA-256', bytes);
@@ -544,19 +572,6 @@ class DujiaoshouPocBridge {
       const messages = await Promise.all(
         messageElements.map(async (element, index) => {
           const lines = visibleTextLines(element);
-          const timeLabel = textOf(element, [
-            '.time-inner',
-            '.time',
-            '.message-time',
-            '.bubble-time',
-          ]) ?? lines.find((line) => /^\\d{1,2}:\\d{2}/.test(line)) ?? null;
-          const normalizedContent =
-            lines
-              .filter((line) => line !== timeLabel)
-              .filter((line) => !/^edited$/i.test(line))
-              .filter((line) => !/^\\d{1,2}:\\d{2}$/.test(line))
-              .join('\\n')
-              .trim() || null;
           const rawClassName =
             typeof element.className === 'string' ? element.className : '';
           const direction = /(^|\\s)(is-out|out|outgoing|own)(\\s|$)/i.test(rawClassName) ||
@@ -566,6 +581,28 @@ class DujiaoshouPocBridge {
                 Boolean(element.closest('.is-in, .incoming'))
               ? 'inbound'
               : 'unknown';
+          const timeLabel = cleanTimeLabel(textOf(element, [
+            '.time-inner',
+            '.time',
+            '.message-time',
+            '.bubble-time',
+          ]) ?? lines.find(isTimeLine) ?? null);
+          const normalizedContent =
+            lines
+              .map(cleanLine)
+              .filter(Boolean)
+              .filter((line) => line !== timeLabel)
+              .filter((line) => !isPrivateIconLine(line))
+              .filter((line) => !/^edited$/i.test(line))
+              .filter((line) => !isTimeLine(line))
+              .join('\\n')
+              .trim() || null;
+          if (
+            !normalizedContent ||
+            (direction === 'unknown' && isDateSeparatorLine(normalizedContent))
+          ) {
+            return null;
+          }
           const rawMessageId =
             element.getAttribute('data-mid') ??
             element.getAttribute('data-message-id') ??
@@ -584,8 +621,9 @@ class DujiaoshouPocBridge {
           };
         })
       );
+      const validMessages = messages.filter(Boolean);
 
-      if (messages.length === 0) {
+      if (validMessages.length === 0) {
         return null;
       }
 
@@ -594,8 +632,8 @@ class DujiaoshouPocBridge {
           platformConversationId: await hashText(\`telegram-conversation:\${conversationRawId}\`),
           title,
         },
-        messageCount: messages.length,
-        messages,
+        messageCount: validMessages.length,
+        messages: validMessages,
         signals: messageSelectors,
       };
     })()`;
