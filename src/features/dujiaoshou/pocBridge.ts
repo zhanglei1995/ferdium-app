@@ -84,7 +84,7 @@ class DujiaoshouPocBridge {
         this.log('Probe service failed', {
           serviceId: service.id,
           platform,
-          error,
+          error: this.serializeError(error),
         });
       } finally {
         isProbeRunning = false;
@@ -256,7 +256,7 @@ class DujiaoshouPocBridge {
   }
 
   private buildTelegramConversationListScript(): string {
-    return `(() => {
+    return `(async () => {
       const maxItems = 20;
 
       const isVisible = (element) => {
@@ -407,6 +407,24 @@ class DujiaoshouPocBridge {
       message,
       data,
     });
+  }
+
+  private serializeError(error: unknown): {
+    message: string;
+    name?: string;
+    stack?: string;
+  } {
+    if (error instanceof Error) {
+      return {
+        message: error.message,
+        name: error.name,
+        stack: error.stack,
+      };
+    }
+
+    return {
+      message: String(error),
+    };
   }
 
   private resolvePlatform(service: Service): SupportedPlatform | null {
