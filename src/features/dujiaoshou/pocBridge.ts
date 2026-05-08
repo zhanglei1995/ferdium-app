@@ -413,16 +413,26 @@ class DujiaoshouPocBridge {
           .join('');
       };
 
+      const listRootSelectors = [
+        '.chatlist',
+        '.dialogs-list',
+        '.sidebar-left',
+      ];
+      const listRoots = listRootSelectors
+        .flatMap((selector) => Array.from(document.querySelectorAll(selector)))
+        .filter(isVisible);
+      const queryRoots = listRoots.length > 0 ? listRoots : [document];
       const itemSelectors = [
         '.chatlist-chat',
         '.chatlist .row',
         '.dialogs-list .row',
-        '[data-peer-id]',
       ];
       const elements = Array.from(
         new Set(
-          itemSelectors
-            .flatMap((selector) => Array.from(document.querySelectorAll(selector)))
+          queryRoots
+            .flatMap((root) =>
+              itemSelectors.flatMap((selector) => Array.from(root.querySelectorAll(selector)))
+            )
             .map((element) =>
               element.closest('.chatlist-chat, .chatlist .row, .dialogs-list .row') ?? element
             )
@@ -478,7 +488,16 @@ class DujiaoshouPocBridge {
         })
       );
 
-      return items;
+      return Array.from(
+        items
+          .reduce((uniqueItems, item) => {
+            if (!uniqueItems.has(item.platformConversationId)) {
+              uniqueItems.set(item.platformConversationId, item);
+            }
+            return uniqueItems;
+          }, new Map())
+          .values()
+      ).map((item, index) => ({ ...item, index }));
     })()`;
   }
 
