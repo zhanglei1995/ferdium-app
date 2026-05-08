@@ -15,12 +15,35 @@ type ProbeResult = {
   signals: string[];
 };
 
+type ConversationListItem = {
+  index: number;
+  platformConversationId: string;
+  title: string;
+  lastMessagePreview: string | null;
+  timeLabel: string | null;
+  unreadCount: number;
+  signals: string[];
+};
+
+type ConversationListSnapshot = {
+  serviceId: string;
+  platform: SupportedPlatform;
+  partition: string;
+  itemCount: number;
+  conversations: ConversationListItem[];
+};
+
 class DujiaoshouPocBridge {
   private readonly attachedServiceKeys = new Set<string>();
 
   private readonly cleanupByServiceKey = new Map<string, () => void>();
 
   private readonly lastProbeSignatureByServiceKey = new Map<string, string>();
+
+  private readonly lastConversationSnapshotSignatureByServiceKey = new Map<
+    string,
+    string
+  >();
 
   attachService(service: Service): void {
     const platform = this.resolvePlatform(service);
@@ -51,6 +74,12 @@ class DujiaoshouPocBridge {
       try {
         const result = await this.probeService(service, platform);
         this.logProbeResult(serviceKey, result);
+        if (platform === 'telegram' && result.loginState === 'logged_in') {
+          const snapshot = await this.snapshotTelegramConversations(service);
+          this.logConversationListSnapshot(serviceKey, snapshot);
+        } else {
+          this.lastConversationSnapshotSignatureByServiceKey.delete(serviceKey);
+        }
       } catch (error) {
         this.log('Probe service failed', {
           serviceId: service.id,
@@ -81,6 +110,7 @@ class DujiaoshouPocBridge {
     this.cleanupByServiceKey.delete(serviceKey);
     this.attachedServiceKeys.delete(serviceKey);
     this.lastProbeSignatureByServiceKey.delete(serviceKey);
+    this.lastConversationSnapshotSignatureByServiceKey.delete(serviceKey);
   }
 
   async runInService<T>(service: Service, script: string): Promise<T> {
@@ -107,6 +137,23 @@ class DujiaoshouPocBridge {
       platform,
       partition: service.partition,
       ...probeState,
+    };
+  }
+
+  private async snapshotTelegramConversations(
+    service: Service,
+  ): Promise<ConversationListSnapshot> {
+    const conversations = await this.runInService<ConversationListItem[]>(
+      service,
+      this.buildTelegramConversationListScript(),
+    );
+
+    return {
+      serviceId: service.id,
+      platform: 'telegram',
+      partition: service.partition,
+      itemCount: conversations.length,
+      conversations,
     };
   }
 
@@ -208,6 +255,116 @@ class DujiaoshouPocBridge {
     })()`;
   }
 
+  private buildTelegramConversationListScript(): string {
+    return `(() => {
+      const maxItems = 20;
+
+      const isVisible = (element) => {
+        const rect = element.getBoundingClientRect();
+        const style = window.getComputedStyle(element);
+        return Boolean(
+          rect.width > 0 &&
+          rect.height > 0 &&
+          style.display !== 'none' &&
+          style.visibility !== 'hidden' &&
+          style.opacity !== '0'
+        );
+      };
+
+      const textOf = (root, selectors) => {
+        for (const selector of selectors) {
+          const element = root.querySelector(selector);
+          if (element && isVisible(element)) {
+            const text = element.innerText?.trim() ?? element.textContent?.trim();
+            if (text) return text;
+          }
+        }
+        return null;
+      };
+
+      const firstNumber = (text) => {
+        const value = text?.replace(/[^0-9]/g, '');
+        return value ? Number(value) : 0;
+      };
+
+      const visibleTextLines = (element) => {
+        return (element.innerText ?? '')
+          .split('\\n')
+          .map((line) => line.trim())
+          .filter(Boolean);
+      };
+
+      const hashText = async (value) => {
+        const bytes = new TextEncoder().encode(value);
+        const digest = await crypto.subtle.digest('SHA-256', bytes);
+        return Array.from(new Uint8Array(digest))
+          .map((byte) => byte.toString(16).padStart(2, '0'))
+          .join('');
+      };
+
+      const itemSelectors = [
+        '.chatlist-chat',
+        '.chatlist .row',
+        '.dialogs-list .row',
+        '[data-peer-id]',
+      ];
+      const elements = Array.from(
+        new Set(itemSelectors.flatMap((selector) => Array.from(document.querySelectorAll(selector))))
+      ).filter(isVisible);
+
+      const items = await Promise.all(
+        elements.slice(0, maxItems).map(async (element, index) => {
+          const lines = visibleTextLines(element);
+          const title = textOf(element, [
+            '.peer-title',
+            '.user-title',
+            '.row-title',
+            '.dialog-title',
+            '.title',
+          ]) ?? lines[0] ?? 'Unknown Telegram chat';
+          const timeLabel = textOf(element, [
+            '.time',
+            '.dialog-time',
+            '.row-time',
+            '.message-time',
+          ]);
+          const unreadText = textOf(element, [
+            '.badge',
+            '.unread',
+            '.counter',
+            '.dialog-badge',
+          ]);
+          const lastMessagePreview = textOf(element, [
+            '.subtitle',
+            '.dialog-subtitle',
+            '.row-subtitle',
+            '.message',
+            '.last-message',
+          ]) ?? lines.find((line) => line !== title && line !== timeLabel) ?? null;
+          const rawConversationId =
+            element.getAttribute('data-peer-id') ??
+            element.getAttribute('data-dialog-id') ??
+            element.getAttribute('data-id') ??
+            element.getAttribute('href') ??
+            element.id ??
+            \`\${title}:\${index}\`;
+
+          return {
+            index,
+            platformConversationId: await hashText(\`telegram-conversation:\${rawConversationId}\`),
+            title,
+            lastMessagePreview,
+            timeLabel,
+            unreadCount: firstNumber(unreadText),
+            signals: itemSelectors.filter((selector) => element.matches(selector)),
+          };
+        })
+      );
+
+      return items;
+    })()`;
+  }
+
   private logProbeResult(serviceKey: string, result: ProbeResult): void {
     const signature = JSON.stringify({
       title: result.title,
@@ -222,6 +379,26 @@ class DujiaoshouPocBridge {
 
     this.lastProbeSignatureByServiceKey.set(serviceKey, signature);
     this.log('Probe service result', result);
+  }
+
+  private logConversationListSnapshot(
+    serviceKey: string,
+    snapshot: ConversationListSnapshot,
+  ): void {
+    const signature = JSON.stringify(snapshot.conversations);
+    if (
+      this.lastConversationSnapshotSignatureByServiceKey.get(serviceKey) ===
+      signature
+    ) {
+      debug('Telegram conversation snapshot unchanged', snapshot);
+      return;
+    }
+
+    this.lastConversationSnapshotSignatureByServiceKey.set(
+      serviceKey,
+      signature,
+    );
+    this.log('Telegram conversation snapshot', snapshot);
   }
 
   private log(message: string, data?: unknown): void {
