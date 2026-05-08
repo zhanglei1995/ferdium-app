@@ -153,7 +153,6 @@ class DujiaoshouPocBridge {
           '.chatlist',
           '.chatlist-chat',
           '.chats-container',
-          '.sidebar-left',
           '.bubbles',
           '.input-message-container',
         ]);
@@ -170,10 +169,10 @@ class DujiaoshouPocBridge {
           'phone number',
         ]);
 
-        if (hasChatSurface) {
-          loginState = 'logged_in';
-        } else if (hasLoginSurface) {
+        if (hasLoginSurface) {
           loginState = 'logged_out';
+        } else if (hasChatSurface) {
+          loginState = 'logged_in';
         }
       } else {
         const hasChatSurface = queryMatches([
