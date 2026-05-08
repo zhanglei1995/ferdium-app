@@ -11,7 +11,10 @@ export default () => {
     (_event, payload: DujiaoshouPocLogPayload) => {
       // Keep this visible in the terminal used to start Ferdium during POC work.
       // eslint-disable-next-line no-console
-      console.info(`[DujiaoshouPoc] ${payload.message}`, payload.data ?? '');
+      console.info(
+        `[DujiaoshouPoc] ${payload.message}`,
+        payload.data === undefined ? '' : payload.data,
+      );
     },
   );
 };

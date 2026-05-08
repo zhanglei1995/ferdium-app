@@ -56,6 +56,26 @@ type CurrentConversationSnapshot = {
   signals: string[];
 };
 
+type RedactedConversationListSnapshot = Omit<
+  ConversationListSnapshot,
+  'conversations'
+> & {
+  conversations: (Omit<ConversationListItem, 'lastMessagePreview'> & {
+    lastMessagePreview: string | null;
+    lastMessagePreviewLength: number;
+  })[];
+};
+
+type RedactedCurrentConversationSnapshot = Omit<
+  CurrentConversationSnapshot,
+  'messages'
+> & {
+  messages: (Omit<CurrentConversationMessageItem, 'normalizedContent'> & {
+    normalizedContent: string | null;
+    normalizedContentLength: number;
+  })[];
+};
+
 type SyncConfig = {
   enabled: boolean;
   apiBaseUrl: string;
@@ -664,7 +684,10 @@ class DujiaoshouPocBridge {
       this.lastConversationSnapshotSignatureByServiceKey.get(serviceKey) ===
       signature
     ) {
-      debug('Telegram conversation snapshot unchanged', snapshot);
+      debug(
+        'Telegram conversation snapshot unchanged',
+        this.redactConversationListSnapshot(snapshot),
+      );
       return;
     }
 
@@ -672,7 +695,10 @@ class DujiaoshouPocBridge {
       serviceKey,
       signature,
     );
-    this.log('Telegram conversation snapshot', snapshot);
+    this.log(
+      'Telegram conversation snapshot',
+      this.redactConversationListSnapshot(snapshot),
+    );
   }
 
   private logCurrentConversationSnapshot(
@@ -690,7 +716,10 @@ class DujiaoshouPocBridge {
         serviceKey,
       ) === signature
     ) {
-      debug('Telegram current conversation snapshot unchanged', snapshot);
+      debug(
+        'Telegram current conversation snapshot unchanged',
+        this.redactCurrentConversationSnapshot(snapshot),
+      );
       return;
     }
 
@@ -698,7 +727,10 @@ class DujiaoshouPocBridge {
       serviceKey,
       signature,
     );
-    this.log('Telegram current conversation snapshot', snapshot);
+    this.log(
+      'Telegram current conversation snapshot',
+      this.redactCurrentConversationSnapshot(snapshot),
+    );
   }
 
   private async syncTelegramConversationSnapshot(
@@ -854,6 +886,46 @@ class DujiaoshouPocBridge {
         Number(env.DUJIAOSHOU_SYNC_MAX_CONVERSATIONS ?? '10') || 10,
       ),
     };
+  }
+
+  private redactConversationListSnapshot(
+    snapshot: ConversationListSnapshot,
+  ): ConversationListSnapshot | RedactedConversationListSnapshot {
+    if (this.shouldLogRawContent()) {
+      return snapshot;
+    }
+
+    return {
+      ...snapshot,
+      conversations: snapshot.conversations.map(conversation => ({
+        ...conversation,
+        lastMessagePreview: conversation.lastMessagePreview
+          ? '[redacted]'
+          : null,
+        lastMessagePreviewLength: conversation.lastMessagePreview?.length ?? 0,
+      })),
+    };
+  }
+
+  private redactCurrentConversationSnapshot(
+    snapshot: CurrentConversationSnapshot | null,
+  ): CurrentConversationSnapshot | RedactedCurrentConversationSnapshot | null {
+    if (!snapshot || this.shouldLogRawContent()) {
+      return snapshot;
+    }
+
+    return {
+      ...snapshot,
+      messages: snapshot.messages.map(message => ({
+        ...message,
+        normalizedContent: message.normalizedContent ? '[redacted]' : null,
+        normalizedContentLength: message.normalizedContent?.length ?? 0,
+      })),
+    };
+  }
+
+  private shouldLogRawContent(): boolean {
+    return process.env.DUJIAOSHOU_LOG_RAW_CONTENT === 'true';
   }
 
   private async hashText(value: string): Promise<string> {
