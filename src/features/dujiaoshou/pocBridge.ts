@@ -33,6 +33,36 @@ type ConversationListSnapshot = {
   conversations: ConversationListItem[];
 };
 
+type SyncConfig = {
+  enabled: boolean;
+  apiBaseUrl: string;
+  accessToken: string;
+  maxConversations: number;
+};
+
+type SyncSocialSnapshotPayload = {
+  account: {
+    platform: SupportedPlatform;
+    platformAccountId: string;
+    displayName?: string;
+    status?: 'offline' | 'online' | 'login_required' | 'unknown';
+  };
+  contact?: {
+    platformContactId?: string;
+    displayName?: string;
+  };
+  conversation: {
+    platformConversationId: string;
+    title?: string;
+    unreadCount?: number;
+  };
+  messages: {
+    direction: 'inbound' | 'outbound';
+    contentType?: 'text' | 'image' | 'file' | 'unknown';
+    normalizedContent?: string;
+  }[];
+};
+
 class DujiaoshouPocBridge {
   private readonly attachedServiceKeys = new Set<string>();
 
@@ -44,6 +74,9 @@ class DujiaoshouPocBridge {
     string,
     string
   >();
+
+  private readonly lastSyncedConversationSnapshotSignatureByServiceKey =
+    new Map<string, string>();
 
   attachService(service: Service): void {
     const platform = this.resolvePlatform(service);
@@ -77,8 +110,12 @@ class DujiaoshouPocBridge {
         if (platform === 'telegram' && result.loginState === 'logged_in') {
           const snapshot = await this.snapshotTelegramConversations(service);
           this.logConversationListSnapshot(serviceKey, snapshot);
+          await this.syncTelegramConversationSnapshot(serviceKey, snapshot);
         } else {
           this.lastConversationSnapshotSignatureByServiceKey.delete(serviceKey);
+          this.lastSyncedConversationSnapshotSignatureByServiceKey.delete(
+            serviceKey,
+          );
         }
       } catch (error) {
         this.log('Probe service failed', {
@@ -111,6 +148,7 @@ class DujiaoshouPocBridge {
     this.attachedServiceKeys.delete(serviceKey);
     this.lastProbeSignatureByServiceKey.delete(serviceKey);
     this.lastConversationSnapshotSignatureByServiceKey.delete(serviceKey);
+    this.lastSyncedConversationSnapshotSignatureByServiceKey.delete(serviceKey);
   }
 
   async runInService<T>(service: Service, script: string): Promise<T> {
@@ -401,6 +439,117 @@ class DujiaoshouPocBridge {
     this.log('Telegram conversation snapshot', snapshot);
   }
 
+  private async syncTelegramConversationSnapshot(
+    serviceKey: string,
+    snapshot: ConversationListSnapshot,
+  ): Promise<void> {
+    const config = this.resolveSyncConfig();
+    if (!config.enabled) {
+      return;
+    }
+
+    const conversations = snapshot.conversations.slice(
+      0,
+      config.maxConversations,
+    );
+    if (conversations.length === 0) {
+      return;
+    }
+
+    const signature = JSON.stringify(conversations);
+    if (
+      this.lastSyncedConversationSnapshotSignatureByServiceKey.get(
+        serviceKey,
+      ) === signature
+    ) {
+      debug('Telegram conversation sync unchanged', snapshot);
+      return;
+    }
+
+    try {
+      const accountId = await this.hashText(
+        `telegram-account:${snapshot.partition}`,
+      );
+      const results = await Promise.all(
+        conversations.map(conversation =>
+          this.syncTelegramConversation(config, accountId, conversation),
+        ),
+      );
+      const failedResults = results.filter(result => !result.ok);
+
+      if (failedResults.length > 0) {
+        this.log('Telegram conversation sync failed', {
+          serviceId: snapshot.serviceId,
+          attemptedCount: conversations.length,
+          failedCount: failedResults.length,
+          errors: failedResults.map(result => result.error),
+        });
+        return;
+      }
+
+      this.lastSyncedConversationSnapshotSignatureByServiceKey.set(
+        serviceKey,
+        signature,
+      );
+      this.log('Telegram conversation sync succeeded', {
+        serviceId: snapshot.serviceId,
+        syncedCount: results.length,
+      });
+    } catch (error) {
+      this.log('Telegram conversation sync failed', {
+        serviceId: snapshot.serviceId,
+        error: this.serializeError(error),
+      });
+    }
+  }
+
+  private async syncTelegramConversation(
+    config: SyncConfig,
+    accountId: string,
+    conversation: ConversationListItem,
+  ): Promise<{
+    ok: boolean;
+    error?: unknown;
+  }> {
+    const payload: SyncSocialSnapshotPayload = {
+      account: {
+        platform: 'telegram',
+        platformAccountId: accountId,
+        displayName: 'Telegram Web',
+        status: 'online',
+      },
+      contact: {
+        platformContactId: conversation.platformConversationId,
+        displayName: conversation.title,
+      },
+      conversation: {
+        platformConversationId: conversation.platformConversationId,
+        title: conversation.title,
+        unreadCount: conversation.unreadCount,
+      },
+      messages: [],
+    };
+
+    const response = await fetch(
+      `${config.apiBaseUrl}/v1/sync/social-snapshot`,
+      {
+        method: 'POST',
+        headers: {
+          accept: 'application/json',
+          authorization: `Bearer ${config.accessToken}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      },
+    );
+    const result = (await response.json()) as {
+      ok: boolean;
+      error?: unknown;
+    };
+
+    return result;
+  }
+
   private log(message: string, data?: unknown): void {
     debug(message, data);
     ipcRenderer.send('dujiaoshou-poc-log', {
@@ -425,6 +574,32 @@ class DujiaoshouPocBridge {
     return {
       message: String(error),
     };
+  }
+
+  private resolveSyncConfig(): SyncConfig {
+    const { env } = process;
+    return {
+      enabled:
+        env.DUJIAOSHOU_SYNC_ENABLED === 'true' ||
+        env.DUJIAOSHOU_TELEGRAM_SYNC_ENABLED === 'true',
+      apiBaseUrl:
+        env.DUJIAOSHOU_API_BASE_URL?.replace(/\/$/, '') ??
+        'http://127.0.0.1:8787',
+      accessToken:
+        env.DUJIAOSHOU_ACCESS_TOKEN ?? 'dev:local-user:local-tenant:owner',
+      maxConversations: Math.max(
+        1,
+        Number(env.DUJIAOSHOU_SYNC_MAX_CONVERSATIONS ?? '10') || 10,
+      ),
+    };
+  }
+
+  private async hashText(value: string): Promise<string> {
+    const bytes = new TextEncoder().encode(value);
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    return [...new Uint8Array(digest)]
+      .map(byte => byte.toString(16).padStart(2, '0'))
+      .join('');
   }
 
   private resolvePlatform(service: Service): SupportedPlatform | null {
