@@ -116,10 +116,22 @@ class DujiaoshouPocBridge {
       const bodyText = document.body?.innerText?.toLowerCase() ?? '';
       const signals = [];
 
+      const isVisible = (element) => {
+        const rect = element.getBoundingClientRect();
+        const style = window.getComputedStyle(element);
+        return Boolean(
+          rect.width > 0 &&
+          rect.height > 0 &&
+          style.display !== 'none' &&
+          style.visibility !== 'hidden' &&
+          style.opacity !== '0'
+        );
+      };
+
       const queryMatches = (selectors) => {
         const matches = selectors.filter((selector) => {
           try {
-            return Boolean(document.querySelector(selector));
+            return Array.from(document.querySelectorAll(selector)).some(isVisible);
           } catch (_error) {
             return false;
           }
