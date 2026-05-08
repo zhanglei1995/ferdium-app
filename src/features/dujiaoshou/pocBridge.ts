@@ -1,5 +1,6 @@
 import { ipcRenderer } from 'electron';
 import type Service from '../../models/Service';
+import { dujiaoshouAuthSession } from './authSession';
 
 const debug = require('../../preload-safe-debug')('Ferdium:DujiaoshouPoc');
 
@@ -79,8 +80,14 @@ type RedactedCurrentConversationSnapshot = Omit<
 type SyncConfig = {
   enabled: boolean;
   apiBaseUrl: string;
-  accessToken: string;
+  accessToken: string | null;
+  authSource: string | null;
+  authExpiresAt: number | null;
   maxConversations: number;
+};
+
+type AuthenticatedSyncConfig = SyncConfig & {
+  accessToken: string;
 };
 
 type SyncSocialSnapshotPayload = {
@@ -128,6 +135,11 @@ class DujiaoshouPocBridge {
 
   private readonly lastCurrentConversationSnapshotSignatureByServiceKey =
     new Map<string, string>();
+
+  private readonly lastSyncAuthSkipSignatureByServiceKey = new Map<
+    string,
+    string
+  >();
 
   attachService(service: Service): void {
     const platform = this.resolvePlatform(service);
@@ -177,6 +189,7 @@ class DujiaoshouPocBridge {
           this.lastCurrentConversationSnapshotSignatureByServiceKey.delete(
             serviceKey,
           );
+          this.lastSyncAuthSkipSignatureByServiceKey.delete(serviceKey);
         }
       } catch (error) {
         this.log('Probe service failed', {
@@ -213,6 +226,7 @@ class DujiaoshouPocBridge {
     this.lastCurrentConversationSnapshotSignatureByServiceKey.delete(
       serviceKey,
     );
+    this.lastSyncAuthSkipSignatureByServiceKey.delete(serviceKey);
   }
 
   async runInService<T>(service: Service, script: string): Promise<T> {
@@ -766,10 +780,21 @@ class DujiaoshouPocBridge {
     snapshot: ConversationListSnapshot,
     currentConversation: CurrentConversationSnapshot | null,
   ): Promise<void> {
-    const config = this.resolveSyncConfig();
+    const config = await this.resolveSyncConfig();
     if (!config.enabled) {
       return;
     }
+
+    if (!config.accessToken) {
+      this.logSyncSkippedWithoutAuth(serviceKey, snapshot, config);
+      return;
+    }
+
+    this.lastSyncAuthSkipSignatureByServiceKey.delete(serviceKey);
+    const authenticatedConfig: AuthenticatedSyncConfig = {
+      ...config,
+      accessToken: config.accessToken,
+    };
 
     const syncTargets = this.buildTelegramConversationSyncTargets(
       snapshot,
@@ -804,7 +829,7 @@ class DujiaoshouPocBridge {
       const results = await Promise.all(
         syncTargets.map(target =>
           this.syncTelegramConversation(
-            config,
+            authenticatedConfig,
             accountId,
             target.conversation,
             target.messages,
@@ -830,6 +855,8 @@ class DujiaoshouPocBridge {
       this.log('Telegram conversation sync succeeded', {
         serviceId: snapshot.serviceId,
         syncedCount: results.length,
+        authSource: config.authSource,
+        authExpiresAt: config.authExpiresAt,
         messageCount: syncTargets.reduce(
           (sum, target) => sum + target.messages.length,
           0,
@@ -844,7 +871,7 @@ class DujiaoshouPocBridge {
   }
 
   private async syncTelegramConversation(
-    config: SyncConfig,
+    config: AuthenticatedSyncConfig,
     accountId: string,
     conversation: ConversationListItem,
     messages: SyncSocialSnapshotPayload['messages'],
@@ -998,22 +1025,51 @@ class DujiaoshouPocBridge {
     };
   }
 
-  private resolveSyncConfig(): SyncConfig {
+  private async resolveSyncConfig(): Promise<SyncConfig> {
     const { env } = process;
+    const apiBaseUrl =
+      env.DUJIAOSHOU_API_BASE_URL?.replace(/\/$/, '') ??
+      'http://127.0.0.1:8787';
+    const authToken =
+      await dujiaoshouAuthSession.resolveAccessToken(apiBaseUrl);
+
     return {
       enabled:
         env.DUJIAOSHOU_SYNC_ENABLED === 'true' ||
         env.DUJIAOSHOU_TELEGRAM_SYNC_ENABLED === 'true',
-      apiBaseUrl:
-        env.DUJIAOSHOU_API_BASE_URL?.replace(/\/$/, '') ??
-        'http://127.0.0.1:8787',
-      accessToken:
-        env.DUJIAOSHOU_ACCESS_TOKEN ?? 'dev:local-user:local-tenant:owner',
+      apiBaseUrl,
+      accessToken: authToken?.accessToken ?? null,
+      authSource: authToken?.source ?? null,
+      authExpiresAt: authToken?.expiresAt ?? null,
       maxConversations: Math.max(
         1,
         Number(env.DUJIAOSHOU_SYNC_MAX_CONVERSATIONS ?? '10') || 10,
       ),
     };
+  }
+
+  private logSyncSkippedWithoutAuth(
+    serviceKey: string,
+    snapshot: ConversationListSnapshot,
+    config: SyncConfig,
+  ): void {
+    const signature = `${config.apiBaseUrl}:missing-auth`;
+    if (
+      this.lastSyncAuthSkipSignatureByServiceKey.get(serviceKey) === signature
+    ) {
+      debug('Telegram conversation sync skipped without auth session', {
+        serviceId: snapshot.serviceId,
+        apiBaseUrl: config.apiBaseUrl,
+      });
+      return;
+    }
+
+    this.lastSyncAuthSkipSignatureByServiceKey.set(serviceKey, signature);
+    this.log('Telegram conversation sync skipped without auth session', {
+      serviceId: snapshot.serviceId,
+      apiBaseUrl: config.apiBaseUrl,
+      hint: 'Set DUJIAOSHOU_AUTH_EMAIL and DUJIAOSHOU_AUTH_PASSWORD once, or keep using DUJIAOSHOU_ACCESS_TOKEN for temporary dev runs.',
+    });
   }
 
   private redactConversationListSnapshot(
