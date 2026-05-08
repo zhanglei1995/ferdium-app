@@ -106,6 +106,11 @@ type SyncSocialSnapshotPayload = {
   }[];
 };
 
+type TelegramConversationSyncTarget = {
+  conversation: ConversationListItem;
+  messages: SyncSocialSnapshotPayload['messages'];
+};
+
 class DujiaoshouPocBridge {
   private readonly attachedServiceKeys = new Set<string>();
 
@@ -159,7 +164,11 @@ class DujiaoshouPocBridge {
           const currentConversation =
             await this.snapshotTelegramCurrentConversation(service);
           this.logCurrentConversationSnapshot(serviceKey, currentConversation);
-          await this.syncTelegramConversationSnapshot(serviceKey, snapshot);
+          await this.syncTelegramConversationSnapshot(
+            serviceKey,
+            snapshot,
+            currentConversation,
+          );
         } else {
           this.lastConversationSnapshotSignatureByServiceKey.delete(serviceKey);
           this.lastSyncedConversationSnapshotSignatureByServiceKey.delete(
@@ -755,27 +764,36 @@ class DujiaoshouPocBridge {
   private async syncTelegramConversationSnapshot(
     serviceKey: string,
     snapshot: ConversationListSnapshot,
+    currentConversation: CurrentConversationSnapshot | null,
   ): Promise<void> {
     const config = this.resolveSyncConfig();
     if (!config.enabled) {
       return;
     }
 
-    const conversations = snapshot.conversations.slice(
-      0,
+    const syncTargets = this.buildTelegramConversationSyncTargets(
+      snapshot,
+      currentConversation,
       config.maxConversations,
     );
-    if (conversations.length === 0) {
+    if (syncTargets.length === 0) {
       return;
     }
 
-    const signature = JSON.stringify(conversations);
+    const signature = JSON.stringify(syncTargets);
     if (
       this.lastSyncedConversationSnapshotSignatureByServiceKey.get(
         serviceKey,
       ) === signature
     ) {
-      debug('Telegram conversation sync unchanged', snapshot);
+      debug('Telegram conversation sync unchanged', {
+        serviceId: snapshot.serviceId,
+        targetCount: syncTargets.length,
+        messageCount: syncTargets.reduce(
+          (sum, target) => sum + target.messages.length,
+          0,
+        ),
+      });
       return;
     }
 
@@ -784,8 +802,13 @@ class DujiaoshouPocBridge {
         `telegram-account:${snapshot.partition}`,
       );
       const results = await Promise.all(
-        conversations.map(conversation =>
-          this.syncTelegramConversation(config, accountId, conversation),
+        syncTargets.map(target =>
+          this.syncTelegramConversation(
+            config,
+            accountId,
+            target.conversation,
+            target.messages,
+          ),
         ),
       );
       const failedResults = results.filter(result => !result.ok);
@@ -793,7 +816,7 @@ class DujiaoshouPocBridge {
       if (failedResults.length > 0) {
         this.log('Telegram conversation sync failed', {
           serviceId: snapshot.serviceId,
-          attemptedCount: conversations.length,
+          attemptedCount: syncTargets.length,
           failedCount: failedResults.length,
           errors: failedResults.map(result => result.error),
         });
@@ -807,6 +830,10 @@ class DujiaoshouPocBridge {
       this.log('Telegram conversation sync succeeded', {
         serviceId: snapshot.serviceId,
         syncedCount: results.length,
+        messageCount: syncTargets.reduce(
+          (sum, target) => sum + target.messages.length,
+          0,
+        ),
       });
     } catch (error) {
       this.log('Telegram conversation sync failed', {
@@ -820,6 +847,7 @@ class DujiaoshouPocBridge {
     config: SyncConfig,
     accountId: string,
     conversation: ConversationListItem,
+    messages: SyncSocialSnapshotPayload['messages'],
   ): Promise<{
     ok: boolean;
     error?: unknown;
@@ -840,7 +868,7 @@ class DujiaoshouPocBridge {
         title: conversation.title,
         unreadCount: conversation.unreadCount,
       },
-      messages: [],
+      messages,
     };
 
     const response = await fetch(
@@ -855,12 +883,93 @@ class DujiaoshouPocBridge {
         body: JSON.stringify(payload),
       },
     );
-    const result = (await response.json()) as {
+    const responseText = await response.text();
+    let result: {
       ok: boolean;
       error?: unknown;
     };
+    try {
+      result = JSON.parse(responseText) as {
+        ok: boolean;
+        error?: unknown;
+      };
+    } catch {
+      return {
+        ok: false,
+        error: {
+          status: response.status,
+          bodyPreview: responseText.slice(0, 200),
+        },
+      };
+    }
 
     return result;
+  }
+
+  private buildTelegramConversationSyncTargets(
+    snapshot: ConversationListSnapshot,
+    currentConversation: CurrentConversationSnapshot | null,
+    maxConversations: number,
+  ): TelegramConversationSyncTarget[] {
+    const targets = snapshot.conversations
+      .slice(0, maxConversations)
+      .map(conversation => ({
+        conversation,
+        messages: [] as SyncSocialSnapshotPayload['messages'],
+      }));
+
+    if (!currentConversation) {
+      return targets;
+    }
+
+    const messages = this.toSyncTelegramMessages(currentConversation.messages);
+    if (messages.length === 0) {
+      return targets;
+    }
+
+    const existingTarget = targets.find(
+      target =>
+        target.conversation.platformConversationId ===
+        currentConversation.conversation.platformConversationId,
+    );
+
+    if (existingTarget) {
+      existingTarget.messages = messages;
+      return targets;
+    }
+
+    targets.push({
+      conversation: {
+        index: targets.length,
+        platformConversationId:
+          currentConversation.conversation.platformConversationId,
+        title: currentConversation.conversation.title,
+        lastMessagePreview: messages.at(-1)?.normalizedContent ?? null,
+        timeLabel: currentConversation.messages.at(-1)?.timeLabel ?? null,
+        unreadCount: 0,
+        signals: currentConversation.signals,
+      },
+      messages,
+    });
+
+    return targets;
+  }
+
+  private toSyncTelegramMessages(
+    messages: CurrentConversationMessageItem[],
+  ): SyncSocialSnapshotPayload['messages'] {
+    return messages
+      .filter(
+        message =>
+          message.direction === 'inbound' || message.direction === 'outbound',
+      )
+      .filter(message => Boolean(message.normalizedContent))
+      .map(message => ({
+        platformMessageId: message.platformMessageId,
+        direction: message.direction as 'inbound' | 'outbound',
+        contentType: message.contentType,
+        normalizedContent: message.normalizedContent ?? undefined,
+      }));
   }
 
   private log(message: string, data?: unknown): void {
