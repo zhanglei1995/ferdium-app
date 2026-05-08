@@ -57,7 +57,12 @@ class DujiaoshouAuthSessionManager {
     const email = process.env.DUJIAOSHOU_AUTH_EMAIL?.trim();
     const password = process.env.DUJIAOSHOU_AUTH_PASSWORD;
     if (email && password) {
-      return this.loginWithPassword(apiBaseUrl, email, password);
+      return this.loginWithPassword(
+        apiBaseUrl,
+        email,
+        password,
+        'password_env',
+      );
     }
 
     return null;
@@ -78,10 +83,11 @@ class DujiaoshouAuthSessionManager {
     await ipcRenderer.invoke('dujiaoshou-auth-clear-session');
   }
 
-  private async loginWithPassword(
+  async loginWithPassword(
     apiBaseUrl: string,
     email: string,
     password: string,
+    source: DujiaoshouAuthTokenResult['source'] = 'password',
   ): Promise<DujiaoshouAuthTokenResult | null> {
     const result = await this.requestAuthSession(
       apiBaseUrl,
@@ -96,7 +102,7 @@ class DujiaoshouAuthSessionManager {
     }
 
     await this.saveStoredSession(result.session);
-    return this.toTokenResult(result.session, 'password_env');
+    return this.toTokenResult(result.session, source);
   }
 
   private async refreshWithSingleFlight(

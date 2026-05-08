@@ -22,6 +22,7 @@ import DownloadManagerScreen from './containers/download-manager/DownloadManager
 import DownloadManagerWindow from './containers/download-manager/DownloadManagerWindow';
 import AppLayoutContainer from './containers/layout/AppLayoutContainer';
 import AccountScreen from './containers/settings/AccountScreen';
+import DujiaoshouScreen from './containers/settings/DujiaoshouScreen';
 import EditServiceScreen from './containers/settings/EditServiceScreen';
 import EditSettingsScreen from './containers/settings/EditSettingsScreen';
 import EditUserScreen from './containers/settings/EditUserScreen';
@@ -143,6 +144,10 @@ class FerdiumRoutes extends Component<IProps> {
                 path="/settings/services"
                 // @ts-expect-error Fix me
                 element={<ServicesScreen {...this.props} />}
+              />
+              <Route
+                path="/settings/dujiaoshou"
+                element={<DujiaoshouScreen />}
               />
               <Route
                 path="/settings/services/:action/:id"

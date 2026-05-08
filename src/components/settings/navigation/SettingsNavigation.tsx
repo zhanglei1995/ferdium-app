@@ -27,6 +27,10 @@ const messages = defineMessages({
     id: 'settings.navigation.yourWorkspaces',
     defaultMessage: 'Your workspaces',
   },
+  dujiaoshou: {
+    id: 'settings.navigation.dujiaoshou',
+    defaultMessage: 'Dujiaoshou SCRM',
+  },
   account: {
     id: 'settings.navigation.account',
     defaultMessage: 'Account',
@@ -124,6 +128,16 @@ class SettingsNavigation extends Component<IProps> {
         >
           {intl.formatMessage(messages.yourWorkspaces)}{' '}
           <span className="badge">{workspaceCount}</span>
+        </NavLink>
+        <NavLink
+          to="/settings/dujiaoshou"
+          className={({ isActive }) =>
+            isActive
+              ? 'settings-navigation__link is-active'
+              : 'settings-navigation__link'
+          }
+        >
+          {intl.formatMessage(messages.dujiaoshou)}
         </NavLink>
         {!isUsingWithoutAccount && (
           <NavLink

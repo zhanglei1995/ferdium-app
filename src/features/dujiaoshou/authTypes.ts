@@ -14,6 +14,7 @@ export type DujiaoshouAuthSession = {
 export type DujiaoshouAuthSessionSource =
   | 'stored'
   | 'refreshed'
+  | 'password'
   | 'password_env'
   | 'access_token_env';
 

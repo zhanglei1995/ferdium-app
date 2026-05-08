@@ -544,6 +544,45 @@
     }
   }
 
+  .dujiaoshou-connection {
+    .dujiaoshou-connection__grid {
+      display: grid;
+      gap: 14px;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      margin: 18px 0;
+    }
+
+    .dujiaoshou-connection__item {
+      min-width: 0;
+    }
+
+    .dujiaoshou-connection__label {
+      color: $theme-gray-light;
+      display: block;
+      font-size: 12px;
+      font-weight: bold;
+      margin-bottom: 4px;
+      text-transform: uppercase;
+    }
+
+    .dujiaoshou-connection__value {
+      display: block;
+      overflow-wrap: anywhere;
+      user-select: text;
+    }
+
+    .dujiaoshou-connection__actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 10px;
+    }
+
+    .dujiaoshou-connection__message--error {
+      color: $theme-brand-danger;
+    }
+  }
+
   .emoji {
     display: block;
     font-size: 40px;
