@@ -64,6 +64,22 @@ const messages = defineMessages({
     id: 'settings.dujiaoshou.syncedMessageBodies',
     defaultMessage: 'Synced message bodies',
   },
+  lastDuplicateSkip: {
+    id: 'settings.dujiaoshou.lastDuplicateSkip',
+    defaultMessage: 'Last duplicate skip',
+  },
+  duplicateConversations: {
+    id: 'settings.dujiaoshou.duplicateConversations',
+    defaultMessage: 'Duplicate conversations',
+  },
+  duplicateMessages: {
+    id: 'settings.dujiaoshou.duplicateMessages',
+    defaultMessage: 'Duplicate messages',
+  },
+  duplicateMessageBodies: {
+    id: 'settings.dujiaoshou.duplicateMessageBodies',
+    defaultMessage: 'Duplicate message bodies',
+  },
   status: {
     id: 'settings.dujiaoshou.status',
     defaultMessage: 'Status',
@@ -124,6 +140,18 @@ const messages = defineMessages({
     id: 'settings.dujiaoshou.authSource',
     defaultMessage: 'Auth source',
   },
+  forceRefreshToken: {
+    id: 'settings.dujiaoshou.forceRefreshToken',
+    defaultMessage: 'Force refresh token',
+  },
+  tokenRefreshed: {
+    id: 'settings.dujiaoshou.tokenRefreshed',
+    defaultMessage: 'Token refreshed and saved locally.',
+  },
+  tokenRefreshFailed: {
+    id: 'settings.dujiaoshou.tokenRefreshFailed',
+    defaultMessage: 'Unable to refresh the saved token.',
+  },
   signIn: {
     id: 'settings.dujiaoshou.signIn',
     defaultMessage: 'Sign in',
@@ -180,6 +208,7 @@ type ConnectionState =
 type Operation =
   | 'login'
   | 'refresh'
+  | 'token_refresh'
   | 'onboarding'
   | 'logout'
   | 'sync_preferences'
@@ -239,9 +268,13 @@ const defaultSyncStatus: DujiaoshouSyncStatus = {
   lastSuccessAt: null,
   lastErrorAt: null,
   lastErrorMessage: null,
+  lastDuplicateSkipAt: null,
   lastSyncedConversationCount: 0,
   lastSyncedMessageCount: 0,
   lastSyncedMessageBodyCount: 0,
+  lastDuplicateConversationCount: 0,
+  lastDuplicateMessageCount: 0,
+  lastDuplicateMessageBodyCount: 0,
   syncMessageBodyEnabled: false,
   updatedAt: new Date(0).toISOString(),
 };
@@ -478,6 +511,30 @@ const DujiaoshouConnectionDashboard = () => {
     setOperation(null);
   };
 
+  const handleForceRefreshToken = async () => {
+    setOperation('token_refresh');
+    setErrorMessage(null);
+    setMessage(null);
+
+    const token =
+      await dujiaoshouAuthSession.forceRefreshStoredSession(
+        normalizedApiBaseUrl,
+      );
+    if (!token) {
+      setOperation(null);
+      setErrorMessage(intl.formatMessage(messages.tokenRefreshFailed));
+      return;
+    }
+
+    setDetails(current => ({
+      ...current,
+      token,
+      userId: current.userId ?? token.userId ?? null,
+    }));
+    await loadStatus();
+    setMessage(intl.formatMessage(messages.tokenRefreshed));
+  };
+
   const handleSyncMessageBodyChange = async (
     event: ChangeEvent<HTMLInputElement>,
   ) => {
@@ -609,6 +666,14 @@ const DujiaoshouConnectionDashboard = () => {
               </button>
               <button
                 type="button"
+                className="franz-form__button franz-form__button--secondary"
+                disabled={isBusy || details.state === 'signed_out'}
+                onClick={handleForceRefreshToken}
+              >
+                {intl.formatMessage(messages.forceRefreshToken)}
+              </button>
+              <button
+                type="button"
                 className="franz-form__button franz-form__button--danger"
                 disabled={isBusy || details.state === 'signed_out'}
                 onClick={handleSignOut}
@@ -690,6 +755,38 @@ const DujiaoshouConnectionDashboard = () => {
                 </span>
                 <span className="dujiaoshou-connection__value">
                   {syncStatus.lastSyncedMessageBodyCount}
+                </span>
+              </div>
+              <div className="dujiaoshou-connection__item">
+                <span className="dujiaoshou-connection__label">
+                  {intl.formatMessage(messages.lastDuplicateSkip)}
+                </span>
+                <span className="dujiaoshou-connection__value">
+                  {formatIsoTimestamp(syncStatus.lastDuplicateSkipAt)}
+                </span>
+              </div>
+              <div className="dujiaoshou-connection__item">
+                <span className="dujiaoshou-connection__label">
+                  {intl.formatMessage(messages.duplicateConversations)}
+                </span>
+                <span className="dujiaoshou-connection__value">
+                  {syncStatus.lastDuplicateConversationCount}
+                </span>
+              </div>
+              <div className="dujiaoshou-connection__item">
+                <span className="dujiaoshou-connection__label">
+                  {intl.formatMessage(messages.duplicateMessages)}
+                </span>
+                <span className="dujiaoshou-connection__value">
+                  {syncStatus.lastDuplicateMessageCount}
+                </span>
+              </div>
+              <div className="dujiaoshou-connection__item">
+                <span className="dujiaoshou-connection__label">
+                  {intl.formatMessage(messages.duplicateMessageBodies)}
+                </span>
+                <span className="dujiaoshou-connection__value">
+                  {syncStatus.lastDuplicateMessageBodyCount}
                 </span>
               </div>
             </div>

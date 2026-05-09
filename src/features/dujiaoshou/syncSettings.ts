@@ -14,9 +14,13 @@ const defaultStatus: DujiaoshouSyncStatus = {
   lastSuccessAt: null,
   lastErrorAt: null,
   lastErrorMessage: null,
+  lastDuplicateSkipAt: null,
   lastSyncedConversationCount: 0,
   lastSyncedMessageCount: 0,
   lastSyncedMessageBodyCount: 0,
+  lastDuplicateConversationCount: 0,
+  lastDuplicateMessageCount: 0,
+  lastDuplicateMessageBodyCount: 0,
   syncMessageBodyEnabled: false,
   updatedAt: new Date(0).toISOString(),
 };
@@ -66,12 +70,18 @@ class DujiaoshouSyncSettings {
     >,
   ): Promise<DujiaoshouSyncStatus> {
     const now = new Date().toISOString();
+    const current = await this.getStatus();
     return this.setStatus({
+      ...current,
       ...data,
       lastAttemptAt: now,
       lastSuccessAt: now,
       lastErrorAt: null,
       lastErrorMessage: null,
+      lastDuplicateSkipAt: null,
+      lastDuplicateConversationCount: 0,
+      lastDuplicateMessageCount: 0,
+      lastDuplicateMessageBodyCount: 0,
       updatedAt: now,
     });
   }
@@ -88,6 +98,28 @@ class DujiaoshouSyncSettings {
       lastErrorAt: now,
       lastErrorMessage: errorMessage,
       syncMessageBodyEnabled,
+      updatedAt: now,
+    });
+  }
+
+  async recordDuplicateSkip(
+    data: Pick<
+      DujiaoshouSyncStatus,
+      | 'lastDuplicateConversationCount'
+      | 'lastDuplicateMessageCount'
+      | 'lastDuplicateMessageBodyCount'
+      | 'syncMessageBodyEnabled'
+    >,
+  ): Promise<DujiaoshouSyncStatus> {
+    const now = new Date().toISOString();
+    const current = await this.getStatus();
+    return this.setStatus({
+      ...current,
+      ...data,
+      lastAttemptAt: now,
+      lastDuplicateSkipAt: now,
+      lastErrorAt: null,
+      lastErrorMessage: null,
       updatedAt: now,
     });
   }
@@ -126,6 +158,10 @@ class DujiaoshouSyncSettings {
         typeof status?.lastErrorMessage === 'string'
           ? status.lastErrorMessage
           : null,
+      lastDuplicateSkipAt:
+        typeof status?.lastDuplicateSkipAt === 'string'
+          ? status.lastDuplicateSkipAt
+          : null,
       lastSyncedConversationCount: this.normalizeCount(
         status?.lastSyncedConversationCount,
       ),
@@ -134,6 +170,15 @@ class DujiaoshouSyncSettings {
       ),
       lastSyncedMessageBodyCount: this.normalizeCount(
         status?.lastSyncedMessageBodyCount,
+      ),
+      lastDuplicateConversationCount: this.normalizeCount(
+        status?.lastDuplicateConversationCount,
+      ),
+      lastDuplicateMessageCount: this.normalizeCount(
+        status?.lastDuplicateMessageCount,
+      ),
+      lastDuplicateMessageBodyCount: this.normalizeCount(
+        status?.lastDuplicateMessageBodyCount,
       ),
       syncMessageBodyEnabled: Boolean(status?.syncMessageBodyEnabled),
       updatedAt:

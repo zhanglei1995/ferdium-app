@@ -83,6 +83,17 @@ class DujiaoshouAuthSessionManager {
     await ipcRenderer.invoke('dujiaoshou-auth-clear-session');
   }
 
+  async forceRefreshStoredSession(
+    apiBaseUrl: string,
+  ): Promise<DujiaoshouAuthTokenResult | null> {
+    const storedSession = await this.getStoredSession();
+    if (!storedSession?.refreshToken) {
+      return null;
+    }
+
+    return this.refreshWithSingleFlight(apiBaseUrl, storedSession.refreshToken);
+  }
+
   async loginWithPassword(
     apiBaseUrl: string,
     email: string,

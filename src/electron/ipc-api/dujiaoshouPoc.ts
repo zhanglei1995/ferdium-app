@@ -34,9 +34,13 @@ const defaultSyncStatus: DujiaoshouSyncStatus = {
   lastSuccessAt: null,
   lastErrorAt: null,
   lastErrorMessage: null,
+  lastDuplicateSkipAt: null,
   lastSyncedConversationCount: 0,
   lastSyncedMessageCount: 0,
   lastSyncedMessageBodyCount: 0,
+  lastDuplicateConversationCount: 0,
+  lastDuplicateMessageCount: 0,
+  lastDuplicateMessageBodyCount: 0,
   syncMessageBodyEnabled: false,
   updatedAt: new Date(0).toISOString(),
 };
@@ -185,12 +189,23 @@ function normalizeSyncStatus(payload: unknown): DujiaoshouSyncStatus {
       typeof status.lastErrorMessage === 'string'
         ? status.lastErrorMessage
         : null,
+    lastDuplicateSkipAt:
+      typeof status.lastDuplicateSkipAt === 'string'
+        ? status.lastDuplicateSkipAt
+        : null,
     lastSyncedConversationCount: normalizeCount(
       status.lastSyncedConversationCount,
     ),
     lastSyncedMessageCount: normalizeCount(status.lastSyncedMessageCount),
     lastSyncedMessageBodyCount: normalizeCount(
       status.lastSyncedMessageBodyCount,
+    ),
+    lastDuplicateConversationCount: normalizeCount(
+      status.lastDuplicateConversationCount,
+    ),
+    lastDuplicateMessageCount: normalizeCount(status.lastDuplicateMessageCount),
+    lastDuplicateMessageBodyCount: normalizeCount(
+      status.lastDuplicateMessageBodyCount,
     ),
     syncMessageBodyEnabled: Boolean(status.syncMessageBodyEnabled),
     updatedAt:

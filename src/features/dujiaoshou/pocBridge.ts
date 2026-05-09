@@ -42,6 +42,7 @@ type CurrentConversationMessageItem = {
   contentType: 'text' | 'image' | 'file' | 'unknown';
   normalizedContent: string | null;
   timeLabel: string | null;
+  sentAt: string | null;
   signals: string[];
 };
 
@@ -107,12 +108,14 @@ type SyncSocialSnapshotPayload = {
     platformConversationId: string;
     title?: string;
     unreadCount?: number;
+    lastMessageAt?: string;
   };
   messages: {
     platformMessageId?: string;
     direction: 'inbound' | 'outbound';
     contentType?: 'text' | 'image' | 'file' | 'unknown';
     normalizedContent?: string;
+    sentAt?: string;
   }[];
 };
 
@@ -135,6 +138,11 @@ class DujiaoshouPocBridge {
 
   private readonly lastSyncedConversationSnapshotSignatureByServiceKey =
     new Map<string, string>();
+
+  private readonly lastDuplicateSyncStatusSignatureByServiceKey = new Map<
+    string,
+    string
+  >();
 
   private readonly lastCurrentConversationSnapshotSignatureByServiceKey =
     new Map<string, string>();
@@ -189,6 +197,7 @@ class DujiaoshouPocBridge {
           this.lastSyncedConversationSnapshotSignatureByServiceKey.delete(
             serviceKey,
           );
+          this.lastDuplicateSyncStatusSignatureByServiceKey.delete(serviceKey);
           this.lastCurrentConversationSnapshotSignatureByServiceKey.delete(
             serviceKey,
           );
@@ -226,6 +235,7 @@ class DujiaoshouPocBridge {
     this.lastProbeSignatureByServiceKey.delete(serviceKey);
     this.lastConversationSnapshotSignatureByServiceKey.delete(serviceKey);
     this.lastSyncedConversationSnapshotSignatureByServiceKey.delete(serviceKey);
+    this.lastDuplicateSyncStatusSignatureByServiceKey.delete(serviceKey);
     this.lastCurrentConversationSnapshotSignatureByServiceKey.delete(
       serviceKey,
     );
@@ -582,6 +592,191 @@ class DujiaoshouPocBridge {
           .map(cleanLine)
           .find((line) => /^\\d{1,2}:\\d{2}\\s*(AM|PM)?$/i.test(line)) ?? null;
       };
+      const toValidIso = (value) => {
+        const date = value instanceof Date ? value : new Date(value);
+        return date && !Number.isNaN(date.getTime()) ? date.toISOString() : null;
+      };
+      const parseUnixTimestamp = (value) => {
+        const cleaned = String(value ?? '').trim();
+        if (!/^\\d{10}(\\d{3})?$/.test(cleaned)) {
+          return null;
+        }
+
+        const timestamp = Number(cleaned);
+        return toValidIso(new Date(cleaned.length === 13 ? timestamp : timestamp * 1000));
+      };
+      const parseTextTimestamp = (value) => {
+        const cleaned = cleanLine(String(value ?? ''));
+        if (!cleaned) {
+          return null;
+        }
+
+        return parseUnixTimestamp(cleaned) ?? toValidIso(cleaned);
+      };
+      const parseTimeParts = (value) => {
+        const match = cleanLine(value ?? '').match(/^(\\d{1,2}):(\\d{2})\\s*(AM|PM)?$/i);
+        if (!match) {
+          return null;
+        }
+
+        let hours = Number(match[1]);
+        const minutes = Number(match[2]);
+        const meridiem = match[3]?.toUpperCase();
+        if (meridiem === 'PM' && hours < 12) {
+          hours += 12;
+        } else if (meridiem === 'AM' && hours === 12) {
+          hours = 0;
+        }
+
+        return { hours, minutes };
+      };
+      const parseDateContext = (value, now) => {
+        const cleaned = cleanLine(value ?? '')
+          .replace(/,/g, '')
+          .toLowerCase();
+        if (!cleaned) {
+          return null;
+        }
+
+        const date = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+        if (cleaned === 'today') {
+          return date;
+        }
+
+        if (cleaned === 'yesterday') {
+          date.setDate(date.getDate() - 1);
+          return date;
+        }
+
+        const weekdays = {
+          sunday: 0,
+          monday: 1,
+          tuesday: 2,
+          wednesday: 3,
+          thursday: 4,
+          friday: 5,
+          saturday: 6,
+        };
+        const weekdayMatch = cleaned.match(/^(sunday|monday|tuesday|wednesday|thursday|friday|saturday)$/);
+        if (weekdayMatch) {
+          const targetDay = weekdays[weekdayMatch[1]];
+          const distance = (date.getDay() - targetDay + 7) % 7 || 7;
+          date.setDate(date.getDate() - distance);
+          return date;
+        }
+
+        const months = {
+          jan: 0,
+          january: 0,
+          feb: 1,
+          february: 1,
+          mar: 2,
+          march: 2,
+          apr: 3,
+          april: 3,
+          may: 4,
+          jun: 5,
+          june: 5,
+          jul: 6,
+          july: 6,
+          aug: 7,
+          august: 7,
+          sep: 8,
+          sept: 8,
+          september: 8,
+          oct: 9,
+          october: 9,
+          nov: 10,
+          november: 10,
+          dec: 11,
+          december: 11,
+        };
+        const monthMatch = cleaned.match(/^(jan\\.?|january|feb\\.?|february|mar\\.?|march|apr\\.?|april|may|jun\\.?|june|jul\\.?|july|aug\\.?|august|sep\\.?|sept\\.?|september|oct\\.?|october|nov\\.?|november|dec\\.?|december)\\s+(\\d{1,2})(?:\\s+(\\d{4}))?$/);
+        if (monthMatch) {
+          const monthKey = monthMatch[1].replace('.', '');
+          const day = Number(monthMatch[2]);
+          const year = monthMatch[3] ? Number(monthMatch[3]) : now.getFullYear();
+          const monthDate = new Date(year, months[monthKey], day);
+          if (!monthMatch[3] && monthDate.getTime() - now.getTime() > 24 * 60 * 60 * 1000) {
+            monthDate.setFullYear(monthDate.getFullYear() - 1);
+          }
+          return monthDate;
+        }
+
+        return null;
+      };
+      const readDateContext = (element) => {
+        const messageTop = element.getBoundingClientRect().top;
+        const dateSelectors = [
+          '.date',
+          '.bubble-date',
+          '.bubbles-date',
+          '.message-date',
+          '.sticky-date',
+          '[class*="date"]',
+        ];
+        const dateElements = Array.from(
+          new Set(dateSelectors.flatMap((selector) => Array.from(chatRoot.querySelectorAll(selector))))
+        )
+          .filter(isVisible)
+          .map((dateElement) => ({
+            text: visibleTextLines(dateElement).join(' '),
+            top: dateElement.getBoundingClientRect().top,
+          }))
+          .filter((candidate) => candidate.top <= messageTop && isDateSeparatorLine(candidate.text))
+          .sort((a, b) => b.top - a.top);
+
+        return dateElements[0]?.text ?? null;
+      };
+      const readSentAt = (element, timeLabel) => {
+        const timeElement = element.querySelector(
+          '.time-inner, .time, .message-time, .bubble-time, time, [datetime], [data-timestamp]'
+        );
+        const timestampCandidates = [
+          element.getAttribute('data-timestamp'),
+          element.getAttribute('data-date'),
+          element.getAttribute('data-time'),
+          element.getAttribute('datetime'),
+          element.getAttribute('title'),
+          element.getAttribute('aria-label'),
+          timeElement?.getAttribute('data-timestamp'),
+          timeElement?.getAttribute('data-date'),
+          timeElement?.getAttribute('data-time'),
+          timeElement?.getAttribute('datetime'),
+          timeElement?.getAttribute('title'),
+          timeElement?.getAttribute('aria-label'),
+          timeElement?.textContent,
+        ];
+        for (const candidate of timestampCandidates) {
+          const parsed = parseTextTimestamp(candidate);
+          if (parsed) {
+            return parsed;
+          }
+        }
+
+        const timeParts = parseTimeParts(timeLabel);
+        if (!timeParts) {
+          return null;
+        }
+
+        const now = new Date();
+        const dateContext = parseDateContext(readDateContext(element), now);
+        const date = dateContext ?? new Date(now.getFullYear(), now.getMonth(), now.getDate());
+        const sentAt = new Date(
+          date.getFullYear(),
+          date.getMonth(),
+          date.getDate(),
+          timeParts.hours,
+          timeParts.minutes,
+          0,
+          0
+        );
+        if (!dateContext && sentAt.getTime() - now.getTime() > 60 * 60 * 1000) {
+          sentAt.setDate(sentAt.getDate() - 1);
+        }
+
+        return sentAt.toISOString();
+      };
 
       const hashText = async (value) => {
         const bytes = new TextEncoder().encode(value);
@@ -682,6 +877,7 @@ class DujiaoshouPocBridge {
             contentType: normalizedContent ? 'text' : 'unknown',
             normalizedContent,
             timeLabel,
+            sentAt: readSentAt(element, timeLabel),
             signals,
           };
         })
@@ -810,19 +1006,45 @@ class DujiaoshouPocBridge {
     }
 
     const signature = JSON.stringify(syncTargets);
+    const targetMessageCount = this.countSyncTargetMessages(syncTargets);
+    const targetMessageBodyCount =
+      this.countSyncTargetMessageBodies(syncTargets);
     if (
       this.lastSyncedConversationSnapshotSignatureByServiceKey.get(
         serviceKey,
       ) === signature
     ) {
-      debug('Telegram conversation sync unchanged', {
+      const duplicateStatusSignature = `${signature}:${config.syncMessageBodyEnabled}`;
+      const duplicateStatusData = {
         serviceId: snapshot.serviceId,
         targetCount: syncTargets.length,
-        messageCount: syncTargets.reduce(
-          (sum, target) => sum + target.messages.length,
-          0,
-        ),
-      });
+        messageCount: targetMessageCount,
+        messageBodyCount: targetMessageBodyCount,
+        syncMessageBodyEnabled: config.syncMessageBodyEnabled,
+      };
+      if (
+        this.lastDuplicateSyncStatusSignatureByServiceKey.get(serviceKey) !==
+        duplicateStatusSignature
+      ) {
+        await dujiaoshouSyncSettings.recordDuplicateSkip({
+          lastDuplicateConversationCount: syncTargets.length,
+          lastDuplicateMessageCount: targetMessageCount,
+          lastDuplicateMessageBodyCount: targetMessageBodyCount,
+          syncMessageBodyEnabled: config.syncMessageBodyEnabled,
+        });
+        this.lastDuplicateSyncStatusSignatureByServiceKey.set(
+          serviceKey,
+          duplicateStatusSignature,
+        );
+        this.log('Telegram conversation sync skipped as duplicate', {
+          ...duplicateStatusData,
+          authSource: config.authSource,
+          authExpiresAt: config.authExpiresAt,
+        });
+        return;
+      }
+
+      debug('Telegram conversation sync unchanged', duplicateStatusData);
       return;
     }
 
@@ -856,26 +1078,24 @@ class DujiaoshouPocBridge {
         return;
       }
 
-      const syncedMessageCount = this.countSyncTargetMessages(syncTargets);
-      const syncedMessageBodyCount =
-        this.countSyncTargetMessageBodies(syncTargets);
       await dujiaoshouSyncSettings.recordSuccess({
         lastSyncedConversationCount: results.length,
-        lastSyncedMessageCount: syncedMessageCount,
-        lastSyncedMessageBodyCount: syncedMessageBodyCount,
+        lastSyncedMessageCount: targetMessageCount,
+        lastSyncedMessageBodyCount: targetMessageBodyCount,
         syncMessageBodyEnabled: config.syncMessageBodyEnabled,
       });
       this.lastSyncedConversationSnapshotSignatureByServiceKey.set(
         serviceKey,
         signature,
       );
+      this.lastDuplicateSyncStatusSignatureByServiceKey.delete(serviceKey);
       this.log('Telegram conversation sync succeeded', {
         serviceId: snapshot.serviceId,
         syncedCount: results.length,
         authSource: config.authSource,
         authExpiresAt: config.authExpiresAt,
-        messageCount: syncedMessageCount,
-        messageBodyCount: syncedMessageBodyCount,
+        messageCount: targetMessageCount,
+        messageBodyCount: targetMessageBodyCount,
         syncMessageBodyEnabled: config.syncMessageBodyEnabled,
       });
     } catch (error) {
@@ -914,6 +1134,7 @@ class DujiaoshouPocBridge {
         platformConversationId: conversation.platformConversationId,
         title: conversation.title,
         unreadCount: conversation.unreadCount,
+        lastMessageAt: this.getLastMessageAt(messages),
       },
       messages,
     };
@@ -1031,6 +1252,10 @@ class DujiaoshouPocBridge {
           payloadMessage.normalizedContent = message.normalizedContent;
         }
 
+        if (message.sentAt) {
+          payloadMessage.sentAt = message.sentAt;
+        }
+
         return payloadMessage;
       });
   }
@@ -1135,6 +1360,19 @@ class DujiaoshouPocBridge {
           .length,
       0,
     );
+  }
+
+  private getLastMessageAt(
+    messages: SyncSocialSnapshotPayload['messages'],
+  ): string | undefined {
+    let latest: string | undefined;
+    for (const message of messages) {
+      if (message.sentAt && (!latest || message.sentAt > latest)) {
+        latest = message.sentAt;
+      }
+    }
+
+    return latest;
   }
 
   private redactConversationListSnapshot(
